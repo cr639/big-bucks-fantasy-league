@@ -142,17 +142,27 @@ function weekStatusFor(week) {
 }
 
 function inferCurrentWeek() {
-  for (
-    let week = 1;
-    week <= REGULAR_SEASON_WEEKS;
-    week++
-  ) {
-    if (weekStatusFor(week) !== 'FINAL') {
-      return week;
-    }
+  for (let week = 1; week <= TOTAL_WEEKS; week++) {
+    if (weekStatusFor(week) !== 'FINAL') return week;
   }
+  return TOTAL_WEEKS;
+}
 
-  return REGULAR_SEASON_WEEKS;
+function playoffWinner(a, b, week, standings) {
+  if (weekStatusFor(week) !== 'FINAL') return null;
+  const sa = scoreFor(week, a), sb = scoreFor(week, b);
+  if (sa === null || sb === null) return null;
+  if (sa !== sb) return sa > sb ? a : b;
+  return standings.findIndex(t => t.id === a) < standings.findIndex(t => t.id === b) ? a : b;
+}
+
+function gamesFor(week, standings) {
+  if (week <= REGULAR_SEASON_WEEKS) return league.schedule[week] || [];
+  if (standings.length < 4 || !Array.from({length: 15}, (_, i) => i + 1).every(w => weekStatusFor(w) === 'FINAL' && league.teams.every(t => scoreFor(w, t.id) !== null))) return [];
+  const semi = [[standings[0].id, standings[3].id], [standings[1].id, standings[2].id]];
+  if (week === 16) return semi;
+  const winners = semi.map(([a,b]) => playoffWinner(a,b,16,standings));
+  return winners.every(w => w !== null) ? [winners] : [];
 }
 
 function calculateStandings() {
@@ -291,11 +301,11 @@ function totalPointsFor(teamId) {
       weekStatusFor(week) === 'FINAL' &&
       score !== null
     ) {
-      total += score;
+      total += Math.round(score * 100);
     }
   }
 
-  return total;
+  return total / 100;
 }
 
 function recordText(stat) {
@@ -309,7 +319,7 @@ const standingsSorters = {
   l: (stat) => stat.l,
   t: (stat) => stat.t,
   winPct: (stat) => stat.winPct,
-  pf: (stat) => stat.pf,
+  pf: (stat) => totalPointsFor(stat.id),
   pa: (stat) => stat.pa,
   diff: (stat) => stat.pf - stat.pa,
   streak: (stat) => {
@@ -423,7 +433,7 @@ function renderStandingsTable() {
             </td>
 
             <td>
-              ${stat.pf.toFixed(2)}
+              ${totalPointsFor(stat.id).toFixed(2)}
             </td>
 
             <td>
@@ -521,17 +531,9 @@ function renderMatchCard(
     weekStatus === 'LIVE' ||
     (hasScores && !final);
 
-  const winnerA =
-    final &&
-    scoreA !== null &&
-    scoreB !== null &&
-    scoreA > scoreB;
-
-  const winnerB =
-    final &&
-    scoreA !== null &&
-    scoreB !== null &&
-    scoreB > scoreA;
+  const playoffWin = week > REGULAR_SEASON_WEEKS ? playoffWinner(a,b,week,standings) : null;
+  const winnerA = final && scoreA !== null && scoreB !== null && (week > REGULAR_SEASON_WEEKS ? playoffWin === a : scoreA > scoreB);
+  const winnerB = final && scoreA !== null && scoreB !== null && (week > REGULAR_SEASON_WEEKS ? playoffWin === b : scoreB > scoreA);
 
   const line = (
     team,
@@ -565,7 +567,7 @@ function renderMatchCard(
     <article class="match-card">
       <div class="match-meta">
         <span>WEEK ${week}</span>
-        <span>${final ? 'FINAL' : live ? 'LIVE' : 'UPCOMING'}</span>
+        <span>${final && scoreA !== null && scoreB !== null ? 'FINAL' : final ? 'SCORES MISSING' : live ? 'LIVE' : 'UPCOMING'}</span>
       </div>
 
       ${line(teamA, scoreA, statA, winnerA)}
@@ -576,60 +578,15 @@ function renderMatchCard(
 
 function renderWeek(week) {
   const standings = calculateStandings();
-
-  if (week <= REGULAR_SEASON_WEEKS) {
-    const games =
-      league.schedule[week] || [];
-
-    $('#scheduleGrid').innerHTML =
-      games.length
-        ? games
-            .map(([a, b]) =>
-              renderMatchCard(
-                a,
-                b,
-                week,
-                standings
-              )
-            )
-            .join('')
-        : `
-          <article class="match-card">
-            <h3>Schedule coming soon</h3>
-          </article>
-        `;
-  } else {
-    $('#scheduleGrid').innerHTML = `
-      <article class="match-card">
-        <div class="match-meta">
-          <span>WEEK ${week}</span>
-          <span>PLAYOFFS</span>
-        </div>
-
-        <h3>
-          ${
-            week === 16
-              ? '#1 vs #4 • #2 vs #3'
-              : 'Championship'
-          }
-        </h3>
-
-        <p>
-          Playoff matchups will populate after the regular season.
-        </p>
-      </article>
-    `;
-  }
+  const games = gamesFor(week, standings);
+  $('#scheduleGrid').innerHTML = games.length ? games.map(([a,b]) => renderMatchCard(a,b,week,standings)).join('') : '<article class="match-card"><h3>Matchups awaiting finalized results</h3></article>';
 }
 
 function render() {
   const standings =
     calculateStandings();
 
-  const currentGames =
-    league.schedule[
-      league.currentWeek
-    ] || [];
+  const currentGames = gamesFor(league.currentWeek, standings);
 
   const currentWeekScores =
     league.teams
@@ -696,7 +653,7 @@ function render() {
       ? `Week ${league.currentWeek} is final.`
       : currentWeekStatus === 'LIVE' || matchupsWithScores
         ? `Week ${league.currentWeek} is LIVE • Scores updated throughout the week.`
-        : 'All nine head-to-head matchups.';
+        : league.currentWeek === 16 ? 'Playoff semifinals • All 18 teams compete for season points.' : league.currentWeek === 17 ? 'Championship • All 18 teams compete for season points.' : 'All nine head-to-head matchups.';
 
   $('#featuredMatchups').innerHTML =
     currentGames.length
@@ -745,7 +702,7 @@ function render() {
     pointsLeader.totalPoints > 0
       ? `
         <div class="stat-main">
-          ${pointsLeader.name}
+          ${seasonPoints.filter(t => t.totalPoints === pointsLeader.totalPoints).map(t => t.name).join(' / ')}
         </div>
 
         <div class="stat-sub">
@@ -848,6 +805,14 @@ function render() {
         </div>
       `
       : '');
+
+  if (league.currentWeek > REGULAR_SEASON_WEEKS) {
+    const semi = gamesFor(16, standings);
+    const championship = gamesFor(17, standings);
+    const champion = championship.length ? playoffWinner(...championship[0],17,standings) : null;
+    $('#playoffPicture').innerHTML = '<h3>Week 16 • Semifinals</h3>' + (semi.length ? semi.map(([a,b]) => renderMatchCard(a,b,16,standings)).join('') : '<p>Awaiting final regular-season results.</p>') + '<h3>Week 17 • Championship</h3>' + (championship.length ? championship.map(([a,b]) => renderMatchCard(a,b,17,standings)).join('') : '<p>Awaiting semifinal results.</p>') + (champion !== null ? `<h3>Champion: ${teamById(champion).name}</h3>` : '');
+    if (champion !== null && league.teams.every(t => scoreFor(17,t.id) !== null)) $('#currentWeekLabel').textContent = 'Season complete';
+  }
 
   $('#leagueLeader').innerHTML =
     leader
@@ -954,9 +919,8 @@ function render() {
       </option>
     `;
 
-  renderWeek(
-    league.currentWeek
-  );
+  $('#weekSelect').value = String(league.currentWeek);
+  renderWeek(league.currentWeek);
 }
 
 function fallbackLeague() {
